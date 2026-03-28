@@ -1,0 +1,70 @@
+#version 460
+
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) buffer OutputBuffer {
+    float16_t values[];
+} outputBuffer;
+
+layout(push_constant, std430) uniform PushConstants {
+    uint seed;
+    uint pixelCount;
+} pc;
+
+const uint PHILOX_M0 = 0xD2511F53u;
+const uint PHILOX_M1 = 0xCD9E8D57u;
+const uint PHILOX_W0 = 0x9E3779B9u;
+const uint PHILOX_W1 = 0xBB67AE85u;
+
+uvec2 mul_hi_lo(uint a, uint b) {
+    uint hi;
+    uint lo;
+    umulExtended(a, b, hi, lo);
+    return uvec2(hi, lo);
+}
+
+uvec4 philox_round(uvec4 ctr, uvec2 key) {
+    uvec2 p0 = mul_hi_lo(PHILOX_M0, ctr.x);
+    uvec2 p1 = mul_hi_lo(PHILOX_M1, ctr.z);
+
+    return uvec4(
+        p1.x ^ ctr.y ^ key.x,
+        p1.y,
+        p0.x ^ ctr.w ^ key.y,
+        p0.y
+    );
+}
+
+uvec4 philox4x32_10(uvec4 ctr, uvec2 key) {
+    for (uint round = 0; round < 10; ++round) {
+        ctr = philox_round(ctr, key);
+        key += uvec2(PHILOX_W0, PHILOX_W1);
+    }
+    return ctr;
+}
+
+float uint_to_unit_float(uint x) {
+    const float scale = 1.0 / 4294967296.0;
+    return clamp(float(x) * scale, 0.0, 1.0);
+}
+
+void main() {
+    uint pixelIndex = gl_GlobalInvocationID.x;
+    if (pixelIndex >= pc.pixelCount) {
+        return;
+    }
+
+    uvec4 ctr = uvec4(pixelIndex, 0u, 0u, 0u);
+    uvec2 key = uvec2(pc.seed, pc.seed ^ 0x9E3779B9u);
+
+    uvec4 rnd = philox4x32_10(ctr, key);
+
+    uint base = 4u * pixelIndex;
+    outputBuffer.values[base + 0u] = float16_t(uint_to_unit_float(rnd.x));
+    outputBuffer.values[base + 1u] = float16_t(uint_to_unit_float(rnd.y));
+    outputBuffer.values[base + 2u] = float16_t(uint_to_unit_float(rnd.z));
+    outputBuffer.values[base + 3u] = float16_t(1.0);
+}
